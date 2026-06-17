@@ -1,0 +1,12 @@
+services:
+  multi-agent-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: multi-agent-coding-mvp
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./generated-projects:/app/generated-projects

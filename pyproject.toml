@@ -1,0 +1,17 @@
+[project]
+name = "multi-agent-coding-mvp"
+version = "0.1.0"
+description = "MVP de sistema multi-agente para geração de projetos usando Agno, FastAPI, uv e Docker"
+requires-python = ">=3.11"
+dependencies = [
+    "agno",
+    "fastapi",
+    "uvicorn[standard]",
+    "pydantic",
+    "pydantic-settings",
+    "mistralai",
+    "e2b_code_interpreter",
+]
+
+[tool.uv]
+package = false
