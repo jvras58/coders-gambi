@@ -18,7 +18,7 @@ def build_main_model() -> MistralChat:
     """LLM that drives the conversation and calls tools/skills."""
     return MistralChat(
         id=settings.llm_model_id,
-        api_key=settings.mistral_api_key,
+        api_key=settings.llm_api_key,
         temperature=settings.llm_temperature,
     )
 
@@ -27,6 +27,6 @@ def build_parser_model() -> MistralChat:
     """LLM that extracts the structured output. Uses temperature 0 for stability."""
     return MistralChat(
         id=settings.llm_model_id,
-        api_key=settings.mistral_api_key,
+        api_key=settings.llm_api_key,
         temperature=0.0,
     )

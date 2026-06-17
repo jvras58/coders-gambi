@@ -114,7 +114,7 @@ Não implementados, ficam para evolução futura:
 
 ### 0.6. Variáveis de ambiente atuais
 
-- `MISTRAL_API_KEY` (obrigatória se `VERIFY_ENABLED=true` ou se algum agente for invocado)
+- `LLM_API_KEY` (obrigatória se `VERIFY_ENABLED=true` ou se algum agente for invocado)
 - `E2B_API_KEY` (obrigatória se `VERIFY_ENABLED=true`)
 - `LLM_MODEL_ID` (default `mistral-large`)
 - `LLM_TEMPERATURE` (default `0.7`)
