@@ -5,12 +5,6 @@ from src.team.coding_team import GenerationFailed, run_coding_team
 
 router = APIRouter()
 
-
-@router.get("/health")
-def health_check() -> dict[str, str]:
-    return {"status": "ok"}
-
-
 @router.post("/projects/generate", response_model=GenerateProjectResponse)
 def generate_project(payload: GenerateProjectRequest) -> GenerateProjectResponse:
     try:
