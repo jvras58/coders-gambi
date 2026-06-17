@@ -62,7 +62,7 @@ skills/
 
 Copie `.env.example` para `.env` e preencha:
 
-- `MISTRAL_API_KEY` — obrigatório para os agentes Agno rodarem. Pegue em [console.mistral.ai](https://console.mistral.ai).
+- `LLM_API_KEY` — obrigatório para os agentes Agno rodarem. Pegue em [console.mistral.ai](https://console.mistral.ai) / .
 - `E2B_API_KEY` — obrigatório para o Verify Agent (a menos que `VERIFY_ENABLED=false`). Pegue uma chave grátis em [e2b.dev](https://e2b.dev) (free tier dá ~100 horas/mês de sandbox).
 - `LLM_MODEL_ID` — opcional, default `mistral-large`.
 - `LLM_TEMPERATURE` — opcional, default `0.7`.
@@ -83,6 +83,129 @@ A escolha de modelo é centralizada em `src/config/llm.py`. Para trocar de Mistr
 Quando `VERIFY_ENABLED=false`, a resposta vem com `verify_skipped: true` e `verify_passed: false` — você é responsável por testar o projeto gerado manualmente. Útil pra desenvolvimento rápido e pra preservar quota do free tier do E2B.
 
 Se `E2B_API_KEY` não estiver setada, o verify é **pulado** (não falha): a resposta vem com `verify_skipped: true` e o projeto fica do jeito que o Code Agent escreveu, sem garantia de subida.
+
+## Rodando com modelos locais
+
+Todo o roteamento de modelo passa por `src/config/llm.py` — duas funções (`build_main_model` e `build_parser_model`). Trocar de provider é editar essas duas funções e ajustar dependências. O `LLM_API_KEY` no `.env` é genérico — pra modelos locais ele vira opcional (placeholder ou vazio).
+
+### Como esse projeto exige do modelo
+
+Não é qualquer modelo local que serve. O pipeline depende de três capacidades simultâneas:
+
+1. **Function calling robusto** — todos os agentes chamam tools (`write_file`, `read_file`, `run_command`, `kill_background_command`, etc). O Verify Agent pode emitir 5–10 tool calls em sequência por fase.
+2. **Output estruturado (JSON)** — o Verify Agent retorna `VerifyResult` (Pydantic). Modelos com JSON-mode fraco precisam de `parser_model` separado pra extrair (já temos o split implementado).
+3. **Context window ≥ 8K** — recipes (~500 tokens), output do `ruff check`/`eslint` (até 4KB), histórico de tool calls. Modelos com 2–4K travam.
+
+Modelos puramente "instruct" sem fine-tune pra tools (Gemma 2 base, Phi-3 Mini, Llama 3.2 3B) costumam **quebrar o agentic loop** — não use.
+
+### Modelos recomendados (por VRAM, quantização Q4 padrão)
+
+| VRAM | Modelo | Pra que serve |
+|---|---|---|
+| 8 GB | `qwen2.5-coder:7b` | Setup mínimo. Roda mas tropeça em recipes longos |
+| 16 GB | `qwen2.5-coder:14b` | Sweet spot dev local. Function calling sólido, treinado em código |
+| 24 GB | `qwen2.5-coder:32b` | **Recomendação top pra esse projeto** — function calling de nível comercial |
+| 24 GB | `llama3.1:8b-instruct` | Alternativa generalista, function calling nativo, mais leve |
+| 48 GB+ | `llama3.3:70b-instruct` | Topo local. Lento (~2–5 tok/s em CPU offload) mas mais capaz |
+
+Outras opções viáveis: `deepseek-coder-v2`, `mistral-nemo` (12B, 128K context, function calling nativo), `codestral:22b` (Mistral focado em código).
+
+**Evitar:** Llama 3.2 3B, Phi-3 Mini, Gemma 2 — function calling instável pra workflows agentic multi-tool.
+
+### Opção A: Ollama (mais simples)
+
+1. Instale [Ollama](https://ollama.com) e puxe um modelo:
+   ```bash
+   ollama pull qwen2.5-coder:32b
+   ```
+2. Adicione `ollama` ao `pyproject.toml`:
+   ```toml
+   dependencies = [..., "ollama"]
+   ```
+3. Edite `src/config/llm.py`:
+   ```python
+   from agno.models.ollama import Ollama
+   from src.config.settings import settings
+
+   def build_main_model() -> Ollama:
+       return Ollama(
+           id=settings.llm_model_id,            # ex: "qwen2.5-coder:32b"
+           host="http://localhost:11434",
+           options={"temperature": settings.llm_temperature},
+       )
+
+   def build_parser_model() -> Ollama:
+       return Ollama(
+           id=settings.llm_model_id,
+           host="http://localhost:11434",
+           options={"temperature": 0.0},
+       )
+   ```
+4. No `.env`:
+   ```env
+   LLM_MODEL_ID=qwen2.5-coder:32b
+   LLM_API_KEY=                # vazio, Ollama não usa
+   ```
+
+### Opção B: LM Studio / vLLM / llama.cpp (endpoint OpenAI-compatible)
+
+Qualquer servidor que exponha endpoint compatível com OpenAI funciona via `OpenAILike`. Use isso pra LM Studio (porta 1234 default), vLLM, llama.cpp server, oobabooga.
+
+1. Suba o servidor local apontando pro modelo escolhido.
+2. Adicione `openai` ao `pyproject.toml`:
+   ```toml
+   dependencies = [..., "openai"]
+   ```
+3. Edite `src/config/llm.py`:
+   ```python
+   from agno.models.openai import OpenAILike
+   from src.config.settings import settings
+
+   LOCAL_BASE_URL = "http://localhost:1234/v1"   # ajuste: LM Studio 1234, vLLM 8000, llama.cpp 8080
+
+   def build_main_model() -> OpenAILike:
+       return OpenAILike(
+           id=settings.llm_model_id,
+           base_url=LOCAL_BASE_URL,
+           api_key=settings.llm_api_key or "not-needed",
+           temperature=settings.llm_temperature,
+       )
+
+   def build_parser_model() -> OpenAILike:
+       return OpenAILike(
+           id=settings.llm_model_id,
+           base_url=LOCAL_BASE_URL,
+           api_key=settings.llm_api_key or "not-needed",
+           temperature=0.0,
+       )
+   ```
+
+### Truque do `parser_model`: modelo menor pra economizar
+
+O `parser_model` só extrai JSON estruturado — não chama tools, contexto curto. Você pode usar um modelo bem menor (e bem mais rápido) só pra essa etapa. Exemplo com Ollama:
+
+```python
+def build_main_model():
+    return Ollama(id="qwen2.5-coder:32b", ...)    # tools + raciocínio
+def build_parser_model():
+    return Ollama(id="qwen2.5:3b", ...)           # só pra estruturar saída
+```
+
+Útil quando o modelo principal é pesado e você quer cortar latência total.
+
+### Custos com setup 100% local
+
+Modelo local = zero custo de inferência. Mas o **Verify Agent ainda usa E2B (cloud sandbox)** — é onde o lint + boot real acontecem. Opções:
+
+- **Aceitar o E2B pra verify:** `E2B_API_KEY` continua obrigatória. Você só elimina o gasto LLM.
+- **Desligar o verify:** `VERIFY_ENABLED=false`. Sem sandbox, sem chave E2B. Você testa o projeto gerado manualmente. **100% local + grátis**, mas perde o gate de boot/lint.
+- **Substituir E2B por sandbox local (não implementado):** Docker DinD ou Podman seriam o caminho. Fica como evolução futura.
+
+### Observações finais
+
+- Modelos locais geralmente são **mais lentos** que API. Um team coordenado com 4 agentes + verify pode passar de 10 minutos por geração em hardware modesto. Ajuste `VERIFY_MAX_ATTEMPTS` e `LINT_FIX_MAX_ATTEMPTS` pra menos se quiser cortar tempo.
+- Se você ver erros recorrentes de "tool call malformed", o modelo provavelmente está abaixo do tier necessário pra tools. Suba pra um modelo maior antes de tentar consertar via prompt.
+- Quanto maior o context window, mais espaço pra o Verify Agent observar logs do sandbox. Modelos 32K+ (Qwen 2.5 Coder, Mistral Nemo, Llama 3.1 8B com 128K) ajudam quando o `ruff check` cospe muitos erros.
 
 ## Como rodar localmente com uv
 
