@@ -6,12 +6,14 @@ from agno.team import Team
 from src.agents.architecture_agent import create_architecture_agent
 from src.agents.code_agent import create_code_agent
 from src.agents.documentation_agent import create_documentation_agent
-from src.agents.product_architect_agent import create_product_architect_agent
+from src.agents.spec_agent import run_spec_agent
 from src.agents.verify_agent import VerifyResult, run_verify
 from src.config.llm import build_main_model
 from src.config.settings import settings
 from src.schemas.project import GenerateProjectRequest
-from src.skills.resolver import build_skills, infer_stack
+from src.schemas.spec import ProjectSpec
+from src.skills.resolver import build_skills
+from src.skills.stack_matrix import resolve_stack
 from src.tools.agno_tools import ProjectWriterToolkit
 
 
@@ -52,14 +54,13 @@ def _create_team(
         model=build_main_model(),
         mode="coordinate",
         members=[
-            create_product_architect_agent(skills),
             create_architecture_agent(skills),
             create_code_agent(skills, writer),
             create_documentation_agent(skills, writer),
         ],
         instructions=[
-            "O Product Architect Agent deve entender o pedido primeiro.",
-            "O Architecture Agent deve propor a estrutura.",
+            "Um SDD estruturado (spec) já foi gerado e resume os requisitos.",
+            "O Architecture Agent deve propor a estrutura a partir do spec.",
             "O Code Agent deve escrever os arquivos via tool `write_file`.",
             "O Documentation Agent deve escrever README.md e ARCHITECTURE.md via `write_file`.",
             "Use as Skills da stack selecionada.",
@@ -73,18 +74,27 @@ def _run_team_once(
     features: list[str],
     database: str | None,
     payload: GenerateProjectRequest,
+    spec: ProjectSpec,
 ) -> list[str]:
     """Limpa output, instancia team e roda 1 vez. Retorna a lista de arquivos escritos."""
     _clear_output_dir(payload.output_dir)
     writer = ProjectWriterToolkit(payload.output_dir)
     team = _create_team(stack, features, database, writer)
 
+    components = "\n".join(
+        f"- {c.name} ({c.type}): {c.description}" for c in spec.components
+    )
+    criteria = "\n".join(f"- {c}" for c in spec.acceptance_criteria)
+
     prompt = (
-        "Gere um projeto inicial com base nesta descrição:\n\n"
-        f"Descrição: {payload.description}\n"
+        "Gere um projeto inicial com base neste SDD:\n\n"
+        f"Resumo: {spec.summary}\n"
+        f"Abordagem técnica: {spec.technical_approach}\n"
+        f"Componentes:\n{components}\n"
+        f"Critérios de aceite:\n{criteria}\n\n"
         f"Stack selecionada: {stack}\n"
-        f"Features: {payload.features}\n"
-        f"Banco de dados: {payload.database}\n\n"
+        f"Features: {features}\n"
+        f"Banco de dados: {database}\n\n"
         "O Code Agent deve usar `write_file` para criar TODOS os arquivos do projeto.\n"
         "O Documentation Agent deve usar `write_file` para README.md e ARCHITECTURE.md.\n"
         "Use as Skills carregadas para aplicar boas práticas da stack.\n"
@@ -99,9 +109,10 @@ def _attempt_once(
     features: list[str],
     database: str | None,
     payload: GenerateProjectRequest,
+    spec: ProjectSpec,
 ) -> tuple[list[str], VerifyResult]:
     """Uma tentativa: roda o team e em seguida o verify."""
-    files = _run_team_once(stack, features, database, payload)
+    files = _run_team_once(stack, features, database, payload, spec)
     if not files:
         return files, VerifyResult(
             passed=False,
@@ -113,14 +124,21 @@ def _attempt_once(
 
 
 def run_coding_team(payload: GenerateProjectRequest) -> dict:
-    stack = infer_stack(description=payload.description, stack=payload.stack)
+    spec = run_spec_agent(payload.description)
+    decision = resolve_stack(
+        spec=spec, description=payload.description, explicit=payload.stack
+    )
+    stack = decision.stack
+    features = payload.features or spec.suggested_features
+    database = payload.database or spec.suggested_database
 
     if not settings.verify_enabled:
         files = _run_team_once(
             stack=stack,
-            features=payload.features,
-            database=payload.database,
+            features=features,
+            database=database,
             payload=payload,
+            spec=spec,
         )
         return {
             "stack": stack,
@@ -133,6 +151,8 @@ def run_coding_team(payload: GenerateProjectRequest) -> dict:
             "verify_log": "",
             "files_synced": 0,
             "attempts": 1,
+            "spec_summary": spec.summary,
+            "stack_reason": ", ".join(decision.reasons),
         }
 
     last_verify: VerifyResult | None = None
@@ -142,9 +162,10 @@ def run_coding_team(payload: GenerateProjectRequest) -> dict:
         try:
             files, verify = _attempt_once(
                 stack=stack,
-                features=payload.features,
-                database=payload.database,
+                features=features,
+                database=database,
                 payload=payload,
+                spec=spec,
             )
             last_verify = verify
             if verify.passed or verify.summary.startswith("E2B_API_KEY não configurada"):
@@ -160,6 +181,8 @@ def run_coding_team(payload: GenerateProjectRequest) -> dict:
                     "verify_log": verify.log[:4000],
                     "files_synced": verify.files_synced,
                     "attempts": attempt,
+                    "spec_summary": spec.summary,
+                    "stack_reason": ", ".join(decision.reasons),
                 }
         except Exception as exc:
             last_error = f"{type(exc).__name__}: {exc}"

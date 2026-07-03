@@ -32,4 +32,6 @@ def generate_project(payload: GenerateProjectRequest) -> GenerateProjectResponse
         verify_log=result["verify_log"],
         files_synced=result.get("files_synced", 0),
         attempts=result["attempts"],
+        spec_summary=result.get("spec_summary", ""),
+        stack_reason=result.get("stack_reason", ""),
     )

@@ -68,3 +68,11 @@ class GenerateProjectResponse(BaseModel):
     attempts: int = Field(
         description="Quantas tentativas (1-3) foram necessárias até passar ou desistir."
     )
+    spec_summary: str = Field(
+        default="",
+        description="Resumo do SDD gerado pelo Spec Agent.",
+    )
+    stack_reason: str = Field(
+        default="",
+        description="Por que a matriz heurística escolheu essa stack.",
+    )
