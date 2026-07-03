@@ -19,7 +19,9 @@ flowchart LR
     Client([Cliente HTTP]) -->|POST /projects/generate| API[FastAPI<br/>routes.py]
     API -->|payload validado| Team[run_coding_team]
 
-    Team -->|attempt 1..N| Run{retry loop<br/>VERIFY_MAX_ATTEMPTS}
+    Team --> Spec[Spec Agent<br/>gera ProjectSpec]
+    Spec --> Matrix[Matriz heurística<br/>resolve_stack]
+    Matrix -->|stack decidida| Run{retry loop<br/>VERIFY_MAX_ATTEMPTS}
 
     Run -->|1| Coding[Team coordenado<br/>4 agentes]
     Coding -->|write_file| Output[(output_dir<br/>local)]
@@ -69,7 +71,7 @@ flowchart TB
     end
 
     subgraph Agents["Agentes Agno"]
-        ProductArch[agents/product_architect_agent]
+        SpecAgent[agents/spec_agent<br/>SDD estruturado]
         ArchAgent[agents/architecture_agent]
         CodeAgent[agents/code_agent]
         DocAgent[agents/documentation_agent]
@@ -78,7 +80,8 @@ flowchart TB
     end
 
     subgraph SkillsCatalog["Skills"]
-        Resolver[skills/resolver.py<br/>infer_stack + build_skills]
+        Resolver[skills/resolver.py<br/>resolve_skill_paths + build_skills]
+        StackMatrix[skills/stack_matrix.py<br/>resolve_stack]
         SkillsMD[(skills/**/SKILL.md<br/>base + stacks +<br/>databases + features)]
     end
 
@@ -96,7 +99,8 @@ flowchart TB
     AppPy --> Settings
     RoutesPy --> Team
 
-    Team --> ProductArch
+    Team --> SpecAgent
+    SpecAgent --> StackMatrix
     Team --> ArchAgent
     Team --> CodeAgent
     Team --> DocAgent
@@ -109,14 +113,14 @@ flowchart TB
     DocAgent --> WriterToolkit
     LintFixer --> WriterToolkit
 
-    ProductArch --> Resolver
     ArchAgent --> Resolver
     CodeAgent --> Resolver
     DocAgent --> Resolver
     LintFixer --> Resolver
     Resolver --> SkillsMD
+    StackMatrix --> Resolver
 
-    ProductArch --> LLM
+    SpecAgent --> LLM
     ArchAgent --> LLM
     CodeAgent --> LLM
     DocAgent --> LLM
@@ -135,6 +139,8 @@ sequenceDiagram
     participant C as Cliente
     participant API as FastAPI
     participant RCT as run_coding_team
+    participant SA as Spec Agent
+    participant SM as resolve_stack
     participant T as Agno Team<br/>(coordinate)
     participant CA as Code Agent
     participant DA as Documentation Agent
@@ -145,7 +151,11 @@ sequenceDiagram
 
     C->>API: POST /projects/generate { description, stack, ... }
     API->>RCT: payload validado
-    RCT->>T: prompt + skills resolvidas
+    RCT->>SA: run_spec_agent(description)
+    SA-->>RCT: ProjectSpec (summary, components, acceptance_criteria)
+    RCT->>SM: resolve_stack(spec, description, stack)
+    SM-->>RCT: StackDecision (stack, reasons, init/config commands)
+    RCT->>T: prompt com spec + skills resolvidas
     T->>CA: gera arquivos do projeto
     CA->>FS: write_file(requirements.txt, ...)
     CA->>FS: write_file(app/main.py, ...)
@@ -309,7 +319,16 @@ skills/
 
 `src/skills/resolver.py` combina os caminhos relevantes (base + stack + database + feature) em uma instância de `Skills` do Agno, que é injetada em cada agente.
 
-A heurística `infer_stack(description)` tenta adivinhar a stack quando o cliente não envia explícita — keywords `next/shadcn/react → next-shadcn`, `fastapi/api/python → fastapi-api`, default `fastapi-api`.
+A escolha de stack quando o cliente não envia explícita é feita por `src/skills/stack_matrix.py::resolve_stack()` — ver §7.3.1.
+
+### 7.3.1. Spec Agent e matriz heurística de stacks
+
+Antes do `Team` rodar, `run_coding_team()` chama dois passos síncronos, fora do retry loop (computados uma vez, reaproveitados em todas as tentativas):
+
+1. **Spec Agent** (`src/agents/spec_agent.py::run_spec_agent`) — Agent standalone com `output_schema=ProjectSpec` e `parser_model` (mesmo padrão do Verify Agent, ver ADR-1), sem `Skills` de stack (a stack ainda não foi decidida). Transforma a descrição crua num SDD estruturado: `summary`, `technical_approach`, `components`, `data_models`, `acceptance_criteria`, e sugestões (`suggested_stack`/`suggested_database`/`suggested_features`) que são só sinais, não decisão.
+2. **Matriz heurística** (`src/skills/stack_matrix.py::resolve_stack`) — função pura (sem LLM) que decide a stack final. Se `payload.stack` foi enviado explicitamente, usa direto. Senão, soma pesos de keyword por `StackProfile` contra `description + spec.summary + spec.technical_approach`, com bônus se `spec.suggested_stack` bater com o profile, e retorna `StackDecision` com `stack`, `score`, `reasons` (transparência do porquê) e `init_commands`/`config_commands` daquela stack.
+
+O `spec` retornado alimenta o prompt do `Team` (substitui a descrição crua) e os campos `spec_summary`/`stack_reason` da resposta HTTP.
 
 ### 7.4. Agentes
 
@@ -329,14 +348,14 @@ def create_<role>_agent(skills: Skills, writer: ProjectWriterToolkit | None = No
 
 | Agente | Tools | Output | Papel |
 |---|---|---|---|
-| Product Architect | — | texto | Entende o pedido e organiza requisitos mínimos |
+| Spec | — | `ProjectSpec` (Pydantic) | Transforma a descrição num SDD estruturado |
 | Architecture | — | texto | Propõe estrutura coerente com a stack |
 | Code | `ProjectWriterToolkit` | arquivos no disco | Escreve `app/`, `package.json`, `Dockerfile`, etc. |
 | Documentation | `ProjectWriterToolkit` | arquivos no disco | Escreve `README.md` e `ARCHITECTURE.md` |
 | Verify | `E2BTools` | `VerifyResult` (Pydantic) | Roda lint+boot no sandbox e julga pass/fail |
 | Lint Fixer | `ProjectWriterToolkit` | mutação local | Corrige cirurgicamente o que o auto-fix não pegou |
 
-Os 4 primeiros vivem dentro de um `Team(mode="coordinate")` do Agno. Verify e Lint Fixer são invocados pelo orquestrador Python (`run_verify`), não pelo team coordinator — separação intencional pra controle determinístico do loop.
+Architecture, Code e Documentation vivem dentro de um `Team(mode="coordinate")` do Agno. Spec, Verify e Lint Fixer são invocados pelo orquestrador Python (`run_coding_team`/`run_verify`), não pelo team coordinator — separação intencional pra controle determinístico do pipeline (a stack só é conhecida depois do Spec Agent rodar).
 
 ### 7.5. Verify Agent + E2B
 
@@ -423,18 +442,27 @@ Boot failure **não** entra no inner loop — vai direto pro outer (porque Impor
 
 **Consequência:** maior chance de convergência com menor custo. Trade-off: mais código de orquestração. Mitigado pelas flags que desligam cada loop independentemente.
 
+### ADR-6 — Spec Agent + matriz heurística no lugar de keyword-match cru
+
+**Contexto:** `infer_stack()` decidia a stack com um match de keywords direto sobre a descrição crua do usuário, antes de qualquer agente entender o pedido — decisão pouco transparente e fácil de errar com descrições ambíguas. Referência externa (`horus.ai`) resolve um problema parecido com um Spec Agent que gera um SDD estruturado antes da implementação.
+
+**Decisão:** Spec Agent standalone (`output_schema=ProjectSpec` + `parser_model`, mesmo padrão do Verify Agent) roda primeiro e produz um SDD estruturado. Uma função pura (`resolve_stack`) decide a stack por score de keywords contra o SDD (não a LLM diretamente) — mantém a decisão determinística e testável sem precisar de sandbox nem LLM.
+
+**Consequência:** 1 LLM call a mais por geração (Spec Agent), mas com uma resposta transparente (`stack_reason` na API) do porquê da escolha, e um SDD estruturado que também melhora o prompt do Team (`components`/`acceptance_criteria` em vez de texto solto). Product Architect Agent foi removido do Team por redundância — o Spec Agent cobre o mesmo papel de forma estruturada.
+
 ---
 
 ## 9. Pontos de extensão
 
 | Extensão | Onde tocar | Esforço |
 |---|---|---|
-| Nova stack (ex: `nestjs-api`) | `skills/stacks/<nome>/SKILL.md` + entrada em `STACK_SKILLS` do resolver + recipe no `verify_agent.py` | Médio |
+| Nova stack (ex: `nestjs-api`) | `skills/stacks/<nome>/SKILL.md` + entrada em `STACK_SKILLS` do resolver + `StackProfile` no `stack_matrix.py` + recipe no `verify_agent.py` | Médio |
 | Novo agente especialista (ex: Test Agent) | Factory em `src/agents/`, adicionar ao Team em `coding_team.py` | Médio |
 | Trocar provider LLM | Editar `llm.py` (2 funções) + dependência no `pyproject.toml` | Baixo |
 | Sandbox alternativo (Docker local) | Substituir `agno.tools.e2b` por um wrapper Docker, manter API de `run_verify` igual | Alto |
 | Knowledge base / RAG | Adicionar `Knowledge` em `Agent(...)` + popular storage (PgVector/LanceDB) | Alto — não previsto na SPEC |
-| Múltiplos templates por stack | `SKILL.md` por variante + dispatch no `infer_stack` | Médio |
+| Múltiplos templates por stack | `SKILL.md` por variante + dispatch no `resolve_stack` | Médio |
+| Centralizar init/config/lint/boot commands | Unificar `StackProfile` do `stack_matrix.py` com as recipes hardcoded em `verify_agent.py` numa única fonte de verdade | Médio |
 
 ---
 

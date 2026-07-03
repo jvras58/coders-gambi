@@ -13,8 +13,11 @@ Usuário
   ↓
 FastAPI
   ↓
+Spec Agent — gera SDD estruturado (ProjectSpec)
+  ↓
+Matriz heurística de stacks — decide stack + init/config commands
+  ↓
 Team coordenado (até 3 tentativas)
-  ├── Product Architect Agent
   ├── Architecture Agent
   ├── Code Agent           → write_file no output_dir
   └── Documentation Agent  → write_file no output_dir
