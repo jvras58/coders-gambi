@@ -23,21 +23,6 @@ FEATURE_SKILLS = {
 }
 
 
-def infer_stack(description: str, stack: str | None) -> str:
-    if stack:
-        return stack
-
-    normalized = description.lower()
-
-    if "next" in normalized or "shadcn" in normalized or "react" in normalized:
-        return "next-shadcn"
-
-    if "fastapi" in normalized or "api" in normalized or "python" in normalized:
-        return "fastapi-api"
-
-    return "fastapi-api"
-
-
 def resolve_skill_paths(
     stack: str,
     features: list[str],
